@@ -138,7 +138,7 @@ Json Schema() {
         {"catalogPetId", IntegerSchema(0, 2147483647)},
         {"weakenBoss", ToggleSchema()}, {"hpPercent", NumberSchema(5, 60)}, {"allowUnknown", ToggleSchema()},
         {"ball", IntegerSchema(0, 99999999)}, {"allowedBalls", IntegerSchema(0, 1023)}, {"shinyPrismatic", ToggleSchema()},
-        {"prismaticLimit", IntegerSchema(0, 9999)}, {"serverChanKey", {{"type", "string"}, {"maxLength", azur::kServerChanKeyBytes}}},
+        {"prismaticLimit", IntegerSchema(0, 9999)}, {"prismaticSpent", IntegerSchema(0, 2)}, {"serverChanKey", {{"type", "string"}, {"maxLength", azur::kServerChanKeyBytes}}},
         {"tpDelay", NumberSchema(0, 15)}, {"tpLoadSeconds", NumberSchema(2, 30)}, {"tpRetries", IntegerSchema(1, 100)},
         {"tpRetryGap", NumberSchema(0, 15)}, {"smallWindow", ToggleSchema()}, {"capDelay", NumberSchema(0, 60)}, {"skipAir", ToggleSchema()},
         {"skipBoss", ToggleSchema()}, {"pointOnce", ToggleSchema()}, {"livePoints", ToggleSchema()},
@@ -208,7 +208,7 @@ Json Schema() {
         "scanGapSeconds", "scanBatch", "captureLimit", "releaseCaught", "craftQuick", "craftItem", "tpLoadSeconds", "shinyPrismatic",
         "tpRetries", "tpRetryGap", "smallWindow", "dualMap", "mineMap", "mineOres",
         "minePause", "mapTrip", "mapSettle", "mapTimeout", "mapArrive",
-        "mineSettle", "mineTimeout", "mineArrive", "prismaticLimit", "serverChanKey"};
+        "mineSettle", "mineTimeout", "mineArrive", "prismaticLimit", "prismaticSpent", "serverChanKey"};
     auto& required = schema["required"];
     std::erase_if(required.get_ref<Json::array_t&>(), [&](const Json& key) {
         return std::find(std::begin(added), std::end(added), key.get<std::string>()) != std::end(added);
@@ -246,7 +246,7 @@ bool Valid(const Settings& s) {
         s.spotKillHits < 1 || s.spotKillHits > 64 || s.ballList.size() > 512 || s.catalogPetId > 2147483647u ||
         !Range(s.spotLandSeconds, 0, 15) || !Range(s.scanGapSeconds, 0.2, 10) || s.scanBatch < 1 || s.scanBatch > 32 ||
         s.captureLimit < 0 || s.captureLimit > 9999 || s.craftItem > 99999999 ||
-        s.prismaticLimit < 0 || s.prismaticLimit > 9999 || !azur::ServerChanKey(s.serverChanKey) ||
+        s.prismaticLimit < 0 || s.prismaticLimit > 9999 || s.prismaticSpent < 0 || s.prismaticSpent > 2 || !azur::ServerChanKey(s.serverChanKey) ||
         (s.mineMap != 0 && s.mineMap != kRotation[0] && s.mineMap != kRotation[1]) || s.mineOres > route_capture::kAllOres ||
         s.minePause < 0 || s.minePause > 10 || s.mapTrip < 10 || s.mapTrip > 120 || s.mapSettle < 1 || s.mapSettle > 30 || s.mapTimeout < 30 || s.mapTimeout > 300 ||
         s.mineSettle < 1 || s.mineSettle > 30 || s.mineTimeout < 30 || s.mineTimeout > 300 ||
@@ -2731,6 +2731,13 @@ void DrawCards(Context& c, const Json& snap) {
     if (s.prismaticLimit) {
         SameLine(c);
         Text(c, c.w.Format("set.prismatic_used", "{0} used this run", {std::to_string(static_cast<std::uint64_t>(Num(snap, "prismaticUsed")))}));
+        Text(c, c.w.Text("set.prismatic_spent", "Shinies once the prismatic cards are spent"));
+        const std::array<std::string, 3> choices{c.w.Text("prismatic_spent.capture", "Capture with other cards"),
+            c.w.Text("prismatic_spent.kill", "Kill"), c.w.Text("prismatic_spent.record", "Only record and notify")};
+        for (int i = 0; i < 3; ++i) {
+            if (i) SameLine(c);
+            if (Selected(c, choices[i] + "##prismatic-spent" + std::to_string(i), s.prismaticSpent == i)) s.prismaticSpent = i;
+        }
     }
 }
 

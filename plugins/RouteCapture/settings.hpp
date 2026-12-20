@@ -61,6 +61,7 @@ struct Settings {
     std::uint32_t allowedBalls{0};  // bit i = kCardIds[i]; 0 = every card
     int shinyPrismatic{0};          // plain shiny kibo: prismatic card first while in stock
     int prismaticLimit{0};          // prismatic cards thrown in one run at most, 0 = no limit
+    int prismaticSpent{0};          // shinies once they are spent: 0 capture with other cards, 1 kill, 2 record and push only
     std::string serverChanKey;      // Server酱 SendKey: a record-only special is pushed to it, empty = no push
     float tpDelay{1.5f};
     float tpLoadSeconds{8.f};  // teleport: longest hold above the target while its colliders load
@@ -170,6 +171,7 @@ void VisitSettings(Self& settings, Visitor&& field) {
     field("allowedBalls", settings.allowedBalls);
     field("shinyPrismatic", settings.shinyPrismatic);
     field("prismaticLimit", settings.prismaticLimit);
+    field("prismaticSpent", settings.prismaticSpent);
     field("serverChanKey", settings.serverChanKey);
     field("tpDelay", settings.tpDelay);
     field("tpLoadSeconds", settings.tpLoadSeconds);

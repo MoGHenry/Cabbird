@@ -506,9 +506,16 @@ private:
         (compatibility_.blockedPetId&&row.petId==static_cast<int>(compatibility_.blockedPetId))||
         (compatibility_.blockedConfigId&&row.configId==static_cast<int>(compatibility_.blockedConfigId));}
     static bool DexEligible(const Row& row,const Settings& s){return row.specialType||row.dex>=0||(s.allowUnknown&&row.petId>0&&row.catchable);}
-    static bool RecordOnly(const Row& row,const Settings& s){return row.specialType&&(s.skipSpecial||(s.skipSpecialTypes&&row.specialType<=5&&
+    static bool Shiny(const Creature& row){return row.specialType==2||row.specialType==3||row.specialType==5;}
+    // A shiny met after this run's prismatic cards are spent, by prismaticSpent: 0 captured with other cards,
+    // 1 killed (a kibo that cannot be fought is recorded instead), 2 only recorded and pushed.
+    int SpentShiny(const Creature& row,const Settings& s)const{
+        if(!s.prismaticLimit||!s.prismaticSpent||!Shiny(row)||prismatic_used_<static_cast<std::uint64_t>(s.prismaticLimit))return 0;
+        return s.prismaticSpent==1&&row.hostile?1:2;
+    }
+    bool RecordOnly(const Row& row,const Settings& s)const{return SpentShiny(row,s)==2||(row.specialType&&(s.skipSpecial||(s.skipSpecialTypes&&row.specialType<=5&&
         // BossKibo's mask holds the types it does not capture: 0 captures them all.
-        ((!route_capture::kBossKibo&&!s.specialMask)||(s.specialMask&(1U<<(row.specialType-1))))));}
+        ((!route_capture::kBossKibo&&!s.specialMask)||(s.specialMask&(1U<<(row.specialType-1)))))));}
     std::string Special(int kind)const {
         switch(kind){
         case 1:return T("special.colorful","Color variant");case 2:return T("special.shiny","Shiny");
@@ -645,6 +652,7 @@ private:
         if(row.distance>6){
             target_=row;if(now<next_teleport_)return "busy";return Travel(row.position,now,s.tpDelay);
         }
+        if(SpentShiny(row,s)==1){target_.reset();return StartKill(row,s,now);}
         if(RecordOnly(row,s)){Record(row);visited_.insert(row.uuid);target_.reset();return "idle|"+T("lua.message_156","Special individual recorded");}
         if(!row.catchable&&row.boss){
             if(s.weakenBoss){kill_=Kill{row,world_,0,true};target_.reset();return "busy|"+T("lua.message_153","Boss is not catchable; weakening");}
@@ -754,7 +762,7 @@ private:
             return "idle";
         }
         // The kill was queued from a scan; a special type showing up since then still wins: stop and let the next scan capture it.
-        if(!job.weaken&&current->specialType){kill_.reset();next_scan_={};return "idle";}
+        if(!job.weaken&&current->specialType&&SpentShiny(*current,s)!=1){kill_.reset();next_scan_={};return "idle";}
         if(job.weaken&&current->catchable){
             Row row=job.row;static_cast<Creature&>(row)=*current;kill_.reset();
             if constexpr(route_capture::kBossKibo){StartFlight(r,s,row);return "busy|"+T("lua.message_097","Capture submitted; waiting for confirmation");}
@@ -785,7 +793,8 @@ private:
         const bool locked=route_capture::kBossKibo&&job.weaken;
         const auto hits=job.weaken&&!locked?1:std::clamp(mode_==5||mode_==6?s.spotKillHits:s.killHits,1,64);
         // The aura leaves rare species alone unless told; the boss build kills its rare bosses (a special stopped the kill above).
-        const bool rare=job.weaken||(route_capture::kBossKibo&&job.row.rare);
+        // A shiny killed once the prismatic cards are spent has to be named to the aura as well.
+        const bool rare=job.weaken||(route_capture::kBossKibo&&job.row.rare)||SpentShiny(job.row,s)==1;
         const auto result=aura_.HitTarget(r.Api(),job.row.entityId,job.row.uuid,rare,static_cast<std::uint32_t>(hits),locked);
         cabbird::plugins::native::Require(result.error.empty(),result.error);
         if(result.hits)job.attacked=true;
@@ -881,8 +890,9 @@ private:
         for(auto& row:rows_){
             if(row.distance>Reach(row,s,radius)||Blocked(row,s))continue;
             if(!row.specialType&&!landed)continue;
-            if(Spared(row)){if(RecordOnly(row,s)){Record(row);visited_.insert(row.uuid);continue;}}
-            else if(row.hostile&&KillListed(row,s)){
+            const bool spent_kill=SpentShiny(row,s)==1;
+            if(Spared(row)&&!spent_kill){if(RecordOnly(row,s)){Record(row);visited_.insert(row.uuid);continue;}}
+            else if(row.hostile&&(spent_kill||KillListed(row,s))){
                 if(!std::any_of(kill_queue_.begin(),kill_queue_.end(),[&](const Row& prior){return prior.uuid==row.uuid;})&&queued<8){kill_queue_.push_back(row);++queued;round.activity=true;}
                 if(!s.groupKill)break;continue;
             }else if(mode_==6||!CaptureListed(row,s))continue;
