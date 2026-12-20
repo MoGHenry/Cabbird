@@ -10,6 +10,7 @@
 #include "cabbird/sdk/services/plugin_state.h"
 #include "automation.hpp"
 #include "route_files.hpp"
+#include "server_chan.hpp"
 #include "settings.hpp"
 #if defined(AZUR_WORK_KIBO)
 #include "../WorkKibo/work_kibo.hpp"
@@ -138,6 +139,7 @@ Json Schema() {
         {"catalogPetId", IntegerSchema(0, 2147483647)},
         {"weakenBoss", ToggleSchema()}, {"hpPercent", NumberSchema(5, 60)}, {"allowUnknown", ToggleSchema()},
         {"ball", IntegerSchema(0, 99999999)}, {"allowedBalls", IntegerSchema(0, 1023)}, {"shinyPrismatic", ToggleSchema()},
+        {"prismaticLimit", IntegerSchema(0, 9999)}, {"prismaticSpent", IntegerSchema(0, 2)}, {"serverChanKey", {{"type", "string"}, {"maxLength", azur::kServerChanKeyBytes}}},
         {"tpDelay", NumberSchema(0, 15)}, {"tpLoadSeconds", NumberSchema(2, 30)}, {"tpRetries", IntegerSchema(1, 100)},
         {"tpRetryGap", NumberSchema(0, 15)}, {"smallWindow", ToggleSchema()}, {"capDelay", NumberSchema(0, 60)}, {"skipAir", ToggleSchema()},
         {"skipBoss", ToggleSchema()}, {"pointOnce", ToggleSchema()}, {"livePoints", ToggleSchema()},
@@ -207,7 +209,7 @@ Json Schema() {
         "scanGapSeconds", "scanBatch", "captureLimit", "releaseCaught", "craftQuick", "craftItem", "tpLoadSeconds", "shinyPrismatic",
         "tpRetries", "tpRetryGap", "smallWindow", "dualMap", "mineMap", "mineOres",
         "minePause", "mapTrip", "mapSettle", "mapTimeout", "mapArrive",
-        "mineSettle", "mineTimeout", "mineArrive"};
+        "mineSettle", "mineTimeout", "mineArrive", "prismaticLimit", "prismaticSpent", "serverChanKey"};
     auto& required = schema["required"];
     std::erase_if(required.get_ref<Json::array_t&>(), [&](const Json& key) {
         return std::find(std::begin(added), std::end(added), key.get<std::string>()) != std::end(added);
@@ -245,6 +247,7 @@ bool Valid(const Settings& s) {
         s.spotKillHits < 1 || s.spotKillHits > 64 || s.ballList.size() > 512 || s.catalogPetId > 2147483647u ||
         !Range(s.spotLandSeconds, 0, 15) || !Range(s.scanGapSeconds, 0.2, 10) || s.scanBatch < 1 || s.scanBatch > 32 ||
         s.captureLimit < 0 || s.captureLimit > 9999 || s.craftItem > 99999999 ||
+        s.prismaticLimit < 0 || s.prismaticLimit > 9999 || s.prismaticSpent < 0 || s.prismaticSpent > 2 || !azur::ServerChanKey(s.serverChanKey) ||
         (s.mineMap != 0 && s.mineMap != kRotation[0] && s.mineMap != kRotation[1]) || s.mineOres > route_capture::kAllOres ||
         s.minePause < 0 || s.minePause > 10 || s.mapTrip < 10 || s.mapTrip > 120 || s.mapSettle < 1 || s.mapSettle > 30 || s.mapTimeout < 30 || s.mapTimeout > 300 ||
         s.mineSettle < 1 || s.mineSettle > 30 || s.mineTimeout < 30 || s.mineTimeout > 300 ||
@@ -468,6 +471,7 @@ struct Context {
     std::atomic<std::uint32_t> record_requests{};
     azur::AutomationTask automation;
     azur::RouteFiles route_files;
+    azur::ServerChan server_chan;
     std::string exchange_path, file_message;
     bool mode_changed{};
 
@@ -682,6 +686,15 @@ std::string ProblemText(const Context& c, std::string_view message) {
     if (has("Missing ") || has("Managed ") || has("metadata"))
         return c.w.Text("problem.version", "The plugin does not match the game; it may need an update");
     return c.w.Text("problem.other", "Something else went wrong");
+}
+
+// Diagnostic detail of a failed push, in English like the other error log details.
+std::string PushDetail(const azur::ServerChanResult& result) {
+    std::string detail;
+    if (result.system_error) detail = "system error " + std::to_string(result.system_error);
+    else detail = "HTTP " + std::to_string(result.http_status);
+    if (!result.message.empty()) detail += ": " + result.message;
+    return detail;
 }
 
 void AddProblem(Context& c, std::string text, std::string_view detail = {}) {
@@ -1929,6 +1942,10 @@ CabbirdStatusV1 CABBIRD_CALL Work(void* raw, const CabbirdIl2CppApiV2* api) noex
         for (const auto& line : c.engine.TakeNotes())
             Log(c, CABBIRD_CORE_LOG_LEVEL_V1_INFO, std::string(kName) + ": " + line);
         for (auto& [text, detail] : c.engine.TakeProblems()) AddProblem(c, std::move(text), detail);
+        for (auto& [title, body] : c.engine.TakePushes())
+            if (!c.s.serverChanKey.empty()) c.server_chan.Queue(c.s.serverChanKey, std::move(title), std::move(body));
+        for (const auto& result : c.server_chan.TakeResults())
+            if (!result.ok) AddProblem(c, c.w.Text("problem.push", "ServerChan push failed"), PushDetail(result));
         const bool visible = NowMs() - c.drawn_at.load() < 1000;
         if (visible && now >= c.next_snapshot) {
             c.next_snapshot = now + 500ms;
@@ -2683,11 +2700,27 @@ void DrawSpots(Context& c) {
     c.ui->end_child(c.ui->user);
 }
 
-void EditText(Context& c, const std::string& label, std::string& value, std::size_t maximum = 512) {
+void EditText(Context& c, const std::string& label, std::string& value, std::size_t maximum = 512, std::uint32_t flags = 0) {
     std::array<char, 513> buffer{};
     const auto size = std::min(value.size(), maximum);
     std::memcpy(buffer.data(), value.data(), size);
-    if (c.ui->input_text(c.ui->user, StringView(label), buffer.data(), maximum + 1, 0)) value = buffer.data();
+    if (c.ui->input_text(c.ui->user, StringView(label), buffer.data(), maximum + 1, flags)) value = buffer.data();
+}
+
+void DrawPush(Context& c) {
+    auto& s = c.settings;
+    EditText(c, c.w.Text("set.server_chan_key", "ServerChan SendKey: push record-only specials (empty is off)"), s.serverChanKey,
+             azur::kServerChanKeyBytes, CABBIRD_UI_TEXT_INPUT_V1_PASSWORD);
+    // A pasted key often brings a space or line break along.
+    std::erase_if(s.serverChanKey, [](char ch) { return ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n'; });
+    if (Button(c, c.w.Text("push.test", "Send a test message"), !s.serverChanKey.empty() && azur::ServerChanKey(s.serverChanKey) &&
+                                                                    !c.server_chan.Testing()))
+        c.server_chan.Queue(s.serverChanKey, c.w.Text("push.test_title", "Cabbird test message"), {}, true);
+    if (const auto last = c.server_chan.LastTest()) {
+        SameLine(c);
+        Text(c, last->ok ? c.w.Text("push.test_ok", "Test message sent")
+                         : c.w.Format("push.test_failed", "Sending failed ({0})", {PushDetail(*last)}));
+    }
 }
 
 void DrawAutoCraftThreshold(Context& c) {
@@ -2739,6 +2772,25 @@ void DrawCards(Context& c, const Json& snap) {
                       "Use the prismatic card first on plain shiny kibo (experimental: untested, the developer never "
                       "meets shinies; no responsibility for any loss)"),
           s.shinyPrismatic);
+    std::uint32_t prismatic = static_cast<std::uint32_t>(s.prismaticLimit);
+    c.ui->set_next_item_width(c.ui->user, 160);
+    c.ui->input_uint32(c.ui->user, StringView(c.w.Text("set.prismatic_limit", "Prismatic cards per run at most (0 is no limit)")),
+                       &prismatic, 1, 10);
+    s.prismaticLimit = static_cast<int>(std::min<std::uint32_t>(prismatic, 9999));
+    if (s.prismaticLimit) {
+        SameLine(c);
+        Text(c, c.w.Format("set.prismatic_used", "{0} used this run", {std::to_string(static_cast<std::uint64_t>(Num(snap, "prismaticUsed")))}));
+    }
+    // Only where shinies get the prismatic card: the limit, or an empty bag, ends that.
+    if (s.shinyPrismatic || s.ball == 1000091) {
+        Text(c, c.w.Text("set.prismatic_spent", "Shinies once the prismatic card hits the limit or runs out"));
+        const std::array<std::string, 3> choices{c.w.Text("prismatic_spent.capture", "Capture with other cards"),
+            c.w.Text("prismatic_spent.kill", "Kill"), c.w.Text("prismatic_spent.record", "Only record and notify")};
+        for (int i = 0; i < 3; ++i) {
+            if (i) SameLine(c);
+            if (Selected(c, choices[i] + "##prismatic-spent" + std::to_string(i), s.prismaticSpent == i)) s.prismaticSpent = i;
+        }
+    }
     if constexpr (kFixedRoute) {
         c.ui->separator(c.ui->user);
         DrawAutoCraftThreshold(c);
@@ -2894,6 +2946,7 @@ void DrawOther(Context& c) {
     Check(c, c.w.Text("set.mute_toasts", "Mute game toast popups while capturing"), s.muteToasts);
     Check(c, c.w.Text("set.hide_damage_text", "Hide damage numbers while capturing"), s.hideDamageText);
     Check(c, c.w.Text("set.skip_month_card", "Skip the month card animation and reward window while capturing"), s.skipMonthCard);
+    DrawPush(c);
     Check(c, c.w.Text("set.release_caught", "Release this run's ordinary captures"), s.releaseCaught);
     Check(c, c.w.Text("set.auto_enter", "Enter the game automatically"), s.autoEnter);
     Check(c, c.w.Text("set.auto_release", "Release selected kibo when storage is full"), s.autoRelease);
@@ -3258,6 +3311,7 @@ CabbirdStatusV1 CABBIRD_CALL Load(const CabbirdHostApiV1* host, void** output) n
         c->exchange_path = path.data();
         c->automation.Bind(c->scheduler, std::filesystem::path(std::u8string(reinterpret_cast<const char8_t*>(path.data()))));
         c->route_files.Bind(storage, c->scheduler);
+        c->server_chan.Bind(c->scheduler);
 
         if (auto profile = LoadProfile(Host(host), "compatibility.profile.json",
                                        {"ap", "GameAssembly.dll", "il2cpp", kContract})) {

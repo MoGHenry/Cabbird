@@ -103,6 +103,7 @@ public:
         origin_ = origin; mode_ = mode; registry_ = registry;
         transactions_.Tick(r);
         ResolveFlights(r, settings);
+        RefreshCards(r, settings);  // the prismatic stock decides what a scan does with a shiny
         Scan(r, settings);
         BuildPoints(settings, catalog);
         LocalizedNames(r);
@@ -141,8 +142,10 @@ public:
     std::vector<std::string> TakeNotes() { return std::exchange(notes_, {}); }
     // For the error log: what it means and the message of the code, if any.
     std::vector<std::pair<std::string, std::string>> TakeProblems() { return std::exchange(problems_, {}); }
+    // Record-only specials since the last call, for the Server酱 push: title and body.
+    std::vector<std::pair<std::string, std::string>> TakePushes() { return std::exchange(pushes_, {}); }
     void Refresh(Runtime& r) { ResetScan(r); rows_.clear(); rows_started_ = {}; next_scan_ = {}; next_cards_ = {}; dex_.clear(); }
-    void Enabled() noexcept { check_storage_ = true; run_caught_ = 0; fresh_ = false; fresh_until_ = {}; upkeep_.Restart(); }
+    void Enabled() noexcept { check_storage_ = true; run_caught_ = prismatic_used_ = 0; fresh_ = false; fresh_until_ = {}; upkeep_.Restart(); }
     // On another map now: the first stop there has to be reached, and an empty look at it does not count.
     void MapChanged(int seconds) noexcept { fresh_ = true; fresh_limit_ = seconds; fresh_until_ = {}; }
     void TaskFinished(std::chrono::duration<double> elapsed) {
@@ -352,7 +355,7 @@ public:
         return {{"ready",true},{"target",std::move(target)},{"near",std::move(nearby)},{"pointList",std::move(points)},
             {"balls",std::move(balls)},{"ball",ball},{"ballCount",CardCount(r,ball)},
             {"history",history_},{"log",logs_},{"mineLog",mine_logs_},{"tpLog",teleport_log_},{"specialRecords",special_records_},{"work",upkeep_.Work()},{"worldLevel",world_level},
-            {"killCount",kill_total_},{"killNames",kill_names_},{"tpCount",teleport_total_},{"stats",{{"attempt",attempts_total_},{"ok",caught_total_},{"fail",failed_total_},{"last",last_error_}}}};
+            {"killCount",kill_total_},{"killNames",kill_names_},{"tpCount",teleport_total_},{"prismaticUsed",prismatic_used_},{"stats",{{"attempt",attempts_total_},{"ok",caught_total_},{"fail",failed_total_},{"last",last_error_}}}};
     }
     std::string LivePoints() const {
         std::string out;
@@ -505,9 +508,25 @@ private:
         (compatibility_.blockedPetId&&row.petId==static_cast<int>(compatibility_.blockedPetId))||
         (compatibility_.blockedConfigId&&row.configId==static_cast<int>(compatibility_.blockedConfigId));}
     static bool DexEligible(const Row& row,const Settings& s){return row.specialType||row.dex>=0||(s.allowUnknown&&row.petId>0&&row.catchable);}
-    static bool RecordOnly(const Row& row,const Settings& s){return row.specialType&&(s.skipSpecial||(s.skipSpecialTypes&&row.specialType<=5&&
+    static bool Shiny(const Creature& row){return row.specialType==2||row.specialType==3||row.specialType==5;}
+    // A shiny that would get the prismatic card: a plain shiny with shinyPrismatic, every shiny when it is the chosen card.
+    bool PrismaticShiny(const Creature& row,const Settings& s)const{
+        return (allowed_.empty()||allowed_.contains(1000091))&&((s.shinyPrismatic&&row.specialType==2)||(s.ball==1000091&&Shiny(row)));
+    }
+    // This run's prismatic limit is reached, or the bag has none left.
+    bool PrismaticSpent(const Settings& s)const{
+        const auto stock=cards_.find(1000091);
+        return (s.prismaticLimit&&prismatic_used_>=static_cast<std::uint64_t>(s.prismaticLimit))||(stock!=cards_.end()&&stock->second<=0);
+    }
+    // Such a shiny once the prismatic card is spent, by prismaticSpent: 0 captured with other cards,
+    // 1 killed (a kibo that cannot be fought is recorded instead), 2 only recorded and pushed.
+    int SpentShiny(const Creature& row,const Settings& s)const{
+        if(!s.prismaticSpent||!PrismaticShiny(row,s)||!PrismaticSpent(s))return 0;
+        return s.prismaticSpent==1&&row.hostile?1:2;
+    }
+    bool RecordOnly(const Row& row,const Settings& s)const{return SpentShiny(row,s)==2||(row.specialType&&(s.skipSpecial||(s.skipSpecialTypes&&row.specialType<=5&&
         // BossKibo's mask holds the types it does not capture: 0 captures them all.
-        ((!route_capture::kBossKibo&&!s.specialMask)||(s.specialMask&(1U<<(row.specialType-1))))));}
+        ((!route_capture::kBossKibo&&!s.specialMask)||(s.specialMask&(1U<<(row.specialType-1)))))));}
     std::string Special(int kind)const {
         switch(kind){
         case 1:return T("special.colorful","Color variant");case 2:return T("special.shiny","Shiny");
@@ -516,7 +535,10 @@ private:
     void Record(const Row& row){
         if(!recorded_.insert({world_,row.uuid}).second)return;
         special_records_.push_back({{"name",row.name},{"kind",Special(row.specialType)},{"x",row.position.x},{"y",row.position.y},{"z",row.position.z}});
-        Note(F("lua.message_069","Recorded special: {0} ({1})",{row.name,Special(row.specialType)}));
+        auto title=F("lua.message_069","Recorded special: {0} ({1})",{row.name,Special(row.specialType)});
+        Note(title);
+        if(pushes_.size()<16)pushes_.emplace_back(std::move(title),F("push.special_body","Position: {0}, {1}, {2}",
+            {std::to_string(std::lround(row.position.x)),std::to_string(std::lround(row.position.y)),std::to_string(std::lround(row.position.z))}));
     }
     Json RowJson(const Row& row)const{
         Json result={{"name",row.name},{"uuid",std::to_string(row.uuid)},{"entityId",row.entityId},{"petId",row.petId},{"dist",row.distance},
@@ -549,7 +571,10 @@ private:
     }
     std::uint32_t PickBall(Runtime& r,const Settings& s,const Row* row,bool display=false){
         RefreshCards(r,s);
-        const auto allowed=[&](std::uint32_t id){return id&&(allowed_.empty()||allowed_.contains(id))&&(display||id!=1000091||(row&&(row->specialType==2||row->specialType==3||row->specialType==5)));};
+        // The prismatic card goes only to shinies, while in stock and no more of it than prismaticLimit in one run.
+        const bool prismatic=display||(row&&Shiny(*row)&&
+            (!s.prismaticLimit||prismatic_used_<static_cast<std::uint64_t>(s.prismaticLimit))&&CardCount(r,1000091)>0);
+        const auto allowed=[&](std::uint32_t id){return id&&(allowed_.empty()||allowed_.contains(id))&&(id!=1000091||prismatic);};
         // Plain shiny only (not shiny color variant or shiny astral): the prismatic card first while in stock.
         if(s.shinyPrismatic&&row&&row->specialType==2&&allowed(1000091)&&CardCount(r,1000091)>0)return 1000091;
         if(allowed(s.ball))return s.ball;
@@ -638,6 +663,7 @@ private:
         if(row.distance>6){
             target_=row;if(now<next_teleport_)return "busy";return Travel(row.position,now,s.tpDelay);
         }
+        if(SpentShiny(row,s)==1){target_.reset();return StartKill(row,s,now);}
         if(RecordOnly(row,s)){Record(row);visited_.insert(row.uuid);target_.reset();return "idle|"+T("lua.message_156","Special individual recorded");}
         if(!row.catchable&&row.boss){
             if(s.weakenBoss){kill_=Kill{row,world_,0,true};target_.reset();return "busy|"+T("lua.message_153","Boss is not catchable; weakening");}
@@ -666,10 +692,16 @@ private:
             if(!transactions_.Has(request.token)){
                 flights_.pop_back();++failed_total_;
                 if(++attempts_[row.uuid]>=(mode_==5||mode_==6?s.spotAttempts:5))visited_.insert(row.uuid);
-            }
+            }else Thrown(s,ball);
             throw;
         }
+        Thrown(s,ball);
         next_cards_={};
+    }
+    // Counted once the request is out: a card thrown is spent whatever the capture result.
+    void Thrown(const Settings& s,std::uint32_t ball){
+        if(ball==1000091&&++prismatic_used_==static_cast<std::uint64_t>(s.prismaticLimit))
+            Note(F("log.prismatic_limit","Used {0} prismatic cards this run, the limit; shinies get other cards from now on",{std::to_string(prismatic_used_)}));
     }
     void ResolveFlights(Runtime& r,const Settings& s){
         const auto now=Clock::now();
@@ -741,7 +773,7 @@ private:
             return "idle";
         }
         // The kill was queued from a scan; a special type showing up since then still wins: stop and let the next scan capture it.
-        if(!job.weaken&&current->specialType){kill_.reset();next_scan_={};return "idle";}
+        if(!job.weaken&&current->specialType&&SpentShiny(*current,s)!=1){kill_.reset();next_scan_={};return "idle";}
         if(job.weaken&&current->catchable){
             Row row=job.row;static_cast<Creature&>(row)=*current;kill_.reset();
             if constexpr(route_capture::kBossKibo){StartFlight(r,s,row);return "busy|"+T("lua.message_097","Capture submitted; waiting for confirmation");}
@@ -772,7 +804,8 @@ private:
         const bool locked=route_capture::kBossKibo&&job.weaken;
         const auto hits=job.weaken&&!locked?1:std::clamp(mode_==5||mode_==6?s.spotKillHits:s.killHits,1,64);
         // The aura leaves rare species alone unless told; the boss build kills its rare bosses (a special stopped the kill above).
-        const bool rare=job.weaken||(route_capture::kBossKibo&&job.row.rare);
+        // A shiny killed once the prismatic cards are spent has to be named to the aura as well.
+        const bool rare=job.weaken||(route_capture::kBossKibo&&job.row.rare)||SpentShiny(job.row,s)==1;
         const auto result=aura_.HitTarget(r.Api(),job.row.entityId,job.row.uuid,rare,static_cast<std::uint32_t>(hits),locked);
         cabbird::plugins::native::Require(result.error.empty(),result.error);
         if(result.hits)job.attacked=true;
@@ -868,8 +901,9 @@ private:
         for(auto& row:rows_){
             if(row.distance>Reach(row,s,radius)||Blocked(row,s))continue;
             if(!row.specialType&&!landed)continue;
-            if(Spared(row)){if(RecordOnly(row,s)){Record(row);visited_.insert(row.uuid);continue;}}
-            else if(row.hostile&&KillListed(row,s)){
+            const bool spent_kill=SpentShiny(row,s)==1;
+            if(Spared(row)&&!spent_kill){if(RecordOnly(row,s)){Record(row);visited_.insert(row.uuid);continue;}}
+            else if(row.hostile&&(spent_kill||KillListed(row,s))){
                 if(!std::any_of(kill_queue_.begin(),kill_queue_.end(),[&](const Row& prior){return prior.uuid==row.uuid;})&&queued<8){kill_queue_.push_back(row);++queued;round.activity=true;}
                 if(!s.groupKill)break;continue;
             }else if(mode_==6||!CaptureListed(row,s))continue;
@@ -941,7 +975,7 @@ private:
     cabbird::plugins::native_aura::Aura aura_;
     Transaction transactions_;
     route_capture::Upkeep upkeep_;
-    std::map<int,bool> rare_;std::uint32_t rare_rarity_{};std::uint64_t run_caught_{};std::string upkeep_error_;
+    std::map<int,bool> rare_;std::uint32_t rare_rarity_{};std::uint64_t run_caught_{},prismatic_used_{};std::string upkeep_error_;
     Clock::time_point scan_started_{},rows_started_{};Vec3 rows_origin_{};std::vector<std::string> notes_;
     int world_{},mode_{},registry_{},points_skip_boss_{-1};Vec3 origin_{},scan_origin_{};
     CabbirdIl2CppGCHandleV1 scan_{};std::size_t scan_index_{},dex_index_{};
@@ -967,7 +1001,7 @@ private:
     int world_level_{};bool world_level_noted_{};Clock::time_point next_world_level_{};
     Json history_{Json::array()};
     Json logs_{Json::array()};
-    std::vector<std::pair<std::string, std::string>> problems_;
+    std::vector<std::pair<std::string, std::string>> problems_,pushes_;
     Json mine_logs_{Json::array()};
     Json teleport_log_{Json::array()};
     Json special_records_{Json::array()};

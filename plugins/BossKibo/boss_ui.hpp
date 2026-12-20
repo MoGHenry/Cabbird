@@ -88,6 +88,7 @@ void DrawBossSettings(Context& c) {
     Check(c, c.w.Text("set.hide_damage_text", "Hide damage numbers while capturing"), s.hideDamageText);
     Check(c, c.w.Text("set.skip_month_card", "Skip the month card animation and reward window while capturing"), s.skipMonthCard);
     Check(c, c.w.Text("set.small_window", "Windowed 800 x 600 while capturing"), s.smallWindow);
+    DrawPush(c);
 }
 
 template <class Tab>

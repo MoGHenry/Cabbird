@@ -395,6 +395,20 @@
     "log.mine_done": "挖矿结束：在{1}挖了 {0} 个矿",
     "boss.linger": "首领已倒下，等待下一条血（{0} 秒）",
     "boss.live": "本图在场首领：计划点 {0} 个（{1} 个还在等刷新），当日首领 {2} 个，目录外首领 {3} 个",
-    "boss.no_points": "▲ 这张地图没有勾选的首领，请在「首领」页勾选"
+    "boss.no_points": "▲ 这张地图没有勾选的首领，请在「首领」页勾选",
+    "set.prismatic_limit": "单次运行最多使用幻彩的星结卡张数（0 为不限）",
+    "set.prismatic_used": "本次已用 {0} 张",
+    "log.prismatic_limit": "本次已用 {0} 张幻彩的星结卡，达到上限，之后闪光改用其它卡",
+    "set.server_chan_key": "Server酱 SendKey：只记录的特殊个体推送到微信（留空不推送）",
+    "push.special_body": "坐标：{0}, {1}, {2}",
+    "push.test": "发送测试消息",
+    "push.test_title": "Cabbird 测试消息",
+    "push.test_ok": "测试消息已发送",
+    "push.test_failed": "发送失败（{0}）",
+    "problem.push": "Server酱 推送失败",
+    "set.prismatic_spent": "幻彩的星结卡达到上限或用光后遇到闪光",
+    "prismatic_spent.capture": "用其它卡捕捉",
+    "prismatic_spent.kill": "直接击杀",
+    "prismatic_spent.record": "只通知并记录"
   }
 }
