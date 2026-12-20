@@ -140,8 +140,10 @@ public:
     std::vector<std::string> TakeNotes() { return std::exchange(notes_, {}); }
     // For the error log: what it means and the message of the code, if any.
     std::vector<std::pair<std::string, std::string>> TakeProblems() { return std::exchange(problems_, {}); }
+    // Record-only specials since the last call, for the Server酱 push: title and body.
+    std::vector<std::pair<std::string, std::string>> TakePushes() { return std::exchange(pushes_, {}); }
     void Refresh(Runtime& r) { ResetScan(r); rows_.clear(); rows_started_ = {}; next_scan_ = {}; next_cards_ = {}; dex_.clear(); }
-    void Enabled() noexcept { check_storage_ = true; run_caught_ = 0; fresh_ = false; fresh_until_ = {}; upkeep_.Restart(); }
+    void Enabled() noexcept { check_storage_ = true; run_caught_ = prismatic_used_ = 0; fresh_ = false; fresh_until_ = {}; upkeep_.Restart(); }
     // On another map now: the first stop there has to be reached, and an empty look at it does not count.
     void MapChanged(int seconds) noexcept { fresh_ = true; fresh_limit_ = seconds; fresh_until_ = {}; }
     void TaskFinished(std::chrono::duration<double> elapsed) {
@@ -351,7 +353,7 @@ public:
         return {{"ready",true},{"target",std::move(target)},{"near",std::move(nearby)},{"pointList",std::move(points)},
             {"balls",std::move(balls)},{"ball",ball},{"ballCount",CardCount(r,ball)},
             {"history",history_},{"log",logs_},{"mineLog",mine_logs_},{"tpLog",teleport_log_},{"specialRecords",special_records_},{"work",upkeep_.Work()},{"worldLevel",world_level},
-            {"killCount",kill_total_},{"killNames",kill_names_},{"tpCount",teleport_total_},{"stats",{{"attempt",attempts_total_},{"ok",caught_total_},{"fail",failed_total_},{"last",last_error_}}}};
+            {"killCount",kill_total_},{"killNames",kill_names_},{"tpCount",teleport_total_},{"prismaticUsed",prismatic_used_},{"stats",{{"attempt",attempts_total_},{"ok",caught_total_},{"fail",failed_total_},{"last",last_error_}}}};
     }
     std::string LivePoints() const {
         std::string out;
@@ -515,7 +517,10 @@ private:
     void Record(const Row& row){
         if(!recorded_.insert({world_,row.uuid}).second)return;
         special_records_.push_back({{"name",row.name},{"kind",Special(row.specialType)},{"x",row.position.x},{"y",row.position.y},{"z",row.position.z}});
-        Note(F("lua.message_069","Recorded special: {0} ({1})",{row.name,Special(row.specialType)}));
+        auto title=F("lua.message_069","Recorded special: {0} ({1})",{row.name,Special(row.specialType)});
+        Note(title);
+        if(pushes_.size()<16)pushes_.emplace_back(std::move(title),F("push.special_body","Position: {0}, {1}, {2}",
+            {std::to_string(std::lround(row.position.x)),std::to_string(std::lround(row.position.y)),std::to_string(std::lround(row.position.z))}));
     }
     Json RowJson(const Row& row)const{
         Json result={{"name",row.name},{"uuid",std::to_string(row.uuid)},{"entityId",row.entityId},{"petId",row.petId},{"dist",row.distance},
@@ -548,7 +553,10 @@ private:
     }
     std::uint32_t PickBall(Runtime& r,const Settings& s,const Row* row,bool display=false){
         RefreshCards(r,s);
-        const auto allowed=[&](std::uint32_t id){return id&&(allowed_.empty()||allowed_.contains(id))&&(display||id!=1000091||(row&&(row->specialType==2||row->specialType==3||row->specialType==5)));};
+        // The prismatic card goes only to shinies, and no more of it than prismaticLimit in one run.
+        const bool prismatic=display||(row&&(row->specialType==2||row->specialType==3||row->specialType==5)&&
+            (!s.prismaticLimit||prismatic_used_<static_cast<std::uint64_t>(s.prismaticLimit)));
+        const auto allowed=[&](std::uint32_t id){return id&&(allowed_.empty()||allowed_.contains(id))&&(id!=1000091||prismatic);};
         // Plain shiny only (not shiny color variant or shiny astral): the prismatic card first while in stock.
         if(s.shinyPrismatic&&row&&row->specialType==2&&allowed(1000091)&&CardCount(r,1000091)>0)return 1000091;
         if(allowed(s.ball))return s.ball;
@@ -665,10 +673,16 @@ private:
             if(!transactions_.Has(request.token)){
                 flights_.pop_back();++failed_total_;
                 if(++attempts_[row.uuid]>=(mode_==5||mode_==6?s.spotAttempts:5))visited_.insert(row.uuid);
-            }
+            }else Thrown(s,ball);
             throw;
         }
+        Thrown(s,ball);
         next_cards_={};
+    }
+    // Counted once the request is out: a card thrown is spent whatever the capture result.
+    void Thrown(const Settings& s,std::uint32_t ball){
+        if(ball==1000091&&++prismatic_used_==static_cast<std::uint64_t>(s.prismaticLimit))
+            Note(F("log.prismatic_limit","Used {0} prismatic cards this run, the limit; shinies get other cards from now on",{std::to_string(prismatic_used_)}));
     }
     void ResolveFlights(Runtime& r,const Settings& s){
         const auto now=Clock::now();
@@ -940,7 +954,7 @@ private:
     cabbird::plugins::native_aura::Aura aura_;
     Transaction transactions_;
     route_capture::Upkeep upkeep_;
-    std::map<int,bool> rare_;std::uint32_t rare_rarity_{};std::uint64_t run_caught_{};std::string upkeep_error_;
+    std::map<int,bool> rare_;std::uint32_t rare_rarity_{};std::uint64_t run_caught_{},prismatic_used_{};std::string upkeep_error_;
     Clock::time_point scan_started_{},rows_started_{};Vec3 rows_origin_{};std::vector<std::string> notes_;
     int world_{},mode_{},registry_{},points_skip_boss_{-1};Vec3 origin_{},scan_origin_{};
     CabbirdIl2CppGCHandleV1 scan_{};std::size_t scan_index_{},dex_index_{};
@@ -966,7 +980,7 @@ private:
     int world_level_{};bool world_level_noted_{};Clock::time_point next_world_level_{};
     Json history_{Json::array()};
     Json logs_{Json::array()};
-    std::vector<std::pair<std::string, std::string>> problems_;
+    std::vector<std::pair<std::string, std::string>> problems_,pushes_;
     Json mine_logs_{Json::array()};
     Json teleport_log_{Json::array()};
     Json special_records_{Json::array()};

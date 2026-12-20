@@ -15,7 +15,7 @@ cabbird_add_plugin(RouteCapture
 target_include_directories(RouteCapture PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/plugins/RouteCapture/common/include"
     "${CMAKE_CURRENT_BINARY_DIR}/generated/RouteCapture")
-target_link_libraries(RouteCapture PRIVATE nlohmann_json::nlohmann_json advapi32)
+target_link_libraries(RouteCapture PRIVATE nlohmann_json::nlohmann_json advapi32 winhttp)
 target_compile_options(RouteCapture PRIVATE /utf-8)
 
 # Embed the same catalog data shipped in the package. A clone builds without
@@ -44,7 +44,7 @@ target_include_directories(WorkKibo PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/plugins/RouteCapture/common/include"
     "${CMAKE_CURRENT_BINARY_DIR}/generated/RouteCapture"
     "${CMAKE_CURRENT_BINARY_DIR}/generated/WorkKibo")
-target_link_libraries(WorkKibo PRIVATE nlohmann_json::nlohmann_json advapi32)
+target_link_libraries(WorkKibo PRIVATE nlohmann_json::nlohmann_json advapi32 winhttp)
 target_compile_options(WorkKibo PRIVATE /utf-8)
 set(work_directory "${CMAKE_CURRENT_SOURCE_DIR}/plugins/WorkKibo/assets/data")
 file(GLOB work_assets CONFIGURE_DEPENDS "${work_directory}/*.tsv")
@@ -71,7 +71,7 @@ target_include_directories(BossKibo PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/plugins/RouteCapture"
     "${CMAKE_CURRENT_SOURCE_DIR}/plugins/RouteCapture/common/include"
     "${CMAKE_CURRENT_BINARY_DIR}/generated/RouteCapture")
-target_link_libraries(BossKibo PRIVATE nlohmann_json::nlohmann_json advapi32)
+target_link_libraries(BossKibo PRIVATE nlohmann_json::nlohmann_json advapi32 winhttp)
 target_compile_options(BossKibo PRIVATE /utf-8)
 add_dependencies(BossKibo RouteCapture)
 
