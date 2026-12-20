@@ -2731,7 +2731,10 @@ void DrawCards(Context& c, const Json& snap) {
     if (s.prismaticLimit) {
         SameLine(c);
         Text(c, c.w.Format("set.prismatic_used", "{0} used this run", {std::to_string(static_cast<std::uint64_t>(Num(snap, "prismaticUsed")))}));
-        Text(c, c.w.Text("set.prismatic_spent", "Shinies once the prismatic cards are spent"));
+    }
+    // Only where shinies get the prismatic card: the limit, or an empty bag, ends that.
+    if (s.shinyPrismatic || s.ball == 1000091) {
+        Text(c, c.w.Text("set.prismatic_spent", "Shinies once the prismatic card hits the limit or runs out"));
         const std::array<std::string, 3> choices{c.w.Text("prismatic_spent.capture", "Capture with other cards"),
             c.w.Text("prismatic_spent.kill", "Kill"), c.w.Text("prismatic_spent.record", "Only record and notify")};
         for (int i = 0; i < 3; ++i) {

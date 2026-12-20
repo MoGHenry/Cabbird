@@ -422,7 +422,7 @@
     "push.test_ok": "测试消息已发送",
     "push.test_failed": "发送失败（{0}）",
     "problem.push": "Server酱 推送失败",
-    "set.prismatic_spent": "幻彩的星结卡用满后遇到闪光",
+    "set.prismatic_spent": "幻彩的星结卡达到上限或用光后遇到闪光",
     "prismatic_spent.capture": "用其它卡捕捉",
     "prismatic_spent.kill": "直接击杀",
     "prismatic_spent.record": "只通知并记录"

@@ -103,6 +103,7 @@ public:
         origin_ = origin; mode_ = mode; registry_ = registry;
         transactions_.Tick(r);
         ResolveFlights(r, settings);
+        RefreshCards(r, settings);  // the prismatic stock decides what a scan does with a shiny
         Scan(r, settings);
         BuildPoints(settings, catalog);
         LocalizedNames(r);
@@ -507,10 +508,19 @@ private:
         (compatibility_.blockedConfigId&&row.configId==static_cast<int>(compatibility_.blockedConfigId));}
     static bool DexEligible(const Row& row,const Settings& s){return row.specialType||row.dex>=0||(s.allowUnknown&&row.petId>0&&row.catchable);}
     static bool Shiny(const Creature& row){return row.specialType==2||row.specialType==3||row.specialType==5;}
-    // A shiny met after this run's prismatic cards are spent, by prismaticSpent: 0 captured with other cards,
+    // A shiny that would get the prismatic card: a plain shiny with shinyPrismatic, every shiny when it is the chosen card.
+    bool PrismaticShiny(const Creature& row,const Settings& s)const{
+        return (allowed_.empty()||allowed_.contains(1000091))&&((s.shinyPrismatic&&row.specialType==2)||(s.ball==1000091&&Shiny(row)));
+    }
+    // This run's prismatic limit is reached, or the bag has none left.
+    bool PrismaticSpent(const Settings& s)const{
+        const auto stock=cards_.find(1000091);
+        return (s.prismaticLimit&&prismatic_used_>=static_cast<std::uint64_t>(s.prismaticLimit))||(stock!=cards_.end()&&stock->second<=0);
+    }
+    // Such a shiny once the prismatic card is spent, by prismaticSpent: 0 captured with other cards,
     // 1 killed (a kibo that cannot be fought is recorded instead), 2 only recorded and pushed.
     int SpentShiny(const Creature& row,const Settings& s)const{
-        if(!s.prismaticLimit||!s.prismaticSpent||!Shiny(row)||prismatic_used_<static_cast<std::uint64_t>(s.prismaticLimit))return 0;
+        if(!s.prismaticSpent||!PrismaticShiny(row,s)||!PrismaticSpent(s))return 0;
         return s.prismaticSpent==1&&row.hostile?1:2;
     }
     bool RecordOnly(const Row& row,const Settings& s)const{return SpentShiny(row,s)==2||(row.specialType&&(s.skipSpecial||(s.skipSpecialTypes&&row.specialType<=5&&
@@ -560,9 +570,9 @@ private:
     }
     std::uint32_t PickBall(Runtime& r,const Settings& s,const Row* row,bool display=false){
         RefreshCards(r,s);
-        // The prismatic card goes only to shinies, and no more of it than prismaticLimit in one run.
-        const bool prismatic=display||(row&&(row->specialType==2||row->specialType==3||row->specialType==5)&&
-            (!s.prismaticLimit||prismatic_used_<static_cast<std::uint64_t>(s.prismaticLimit)));
+        // The prismatic card goes only to shinies, while in stock and no more of it than prismaticLimit in one run.
+        const bool prismatic=display||(row&&Shiny(*row)&&
+            (!s.prismaticLimit||prismatic_used_<static_cast<std::uint64_t>(s.prismaticLimit))&&CardCount(r,1000091)>0);
         const auto allowed=[&](std::uint32_t id){return id&&(allowed_.empty()||allowed_.contains(id))&&(id!=1000091||prismatic);};
         // Plain shiny only (not shiny color variant or shiny astral): the prismatic card first while in stock.
         if(s.shinyPrismatic&&row&&row->specialType==2&&allowed(1000091)&&CardCount(r,1000091)>0)return 1000091;
