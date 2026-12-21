@@ -452,20 +452,6 @@
     "work.on_map": "这张图抓得到（{0} 种）",
     "work.on_both": "这两张图抓得到（{0} 种）",
     "work.off_map": "要去别的图（{0} 种）",
-    "set.work_land": "落地后开始捕捉的等待（秒）",
-    "set.prismatic_limit": "单次运行最多使用幻彩的星结卡张数（0 为不限）",
-    "set.prismatic_used": "本次已用 {0} 张",
-    "log.prismatic_limit": "本次已用 {0} 张幻彩的星结卡，达到上限，之后闪光改用其它卡",
-    "set.server_chan_key": "Server酱 SendKey：只记录的特殊个体推送到微信（留空不推送）",
-    "push.special_body": "坐标：{0}, {1}, {2}",
-    "push.test": "发送测试消息",
-    "push.test_title": "Cabbird 测试消息",
-    "push.test_ok": "测试消息已发送",
-    "push.test_failed": "发送失败（{0}）",
-    "problem.push": "Server酱 推送失败",
-    "set.prismatic_spent": "幻彩的星结卡达到上限或用光后遇到闪光",
-    "prismatic_spent.capture": "用其它卡捕捉",
-    "prismatic_spent.kill": "直接击杀",
-    "prismatic_spent.record": "只通知并记录"
+    "set.work_land": "落地后开始捕捉的等待（秒）"
   }
 }
