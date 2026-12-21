@@ -11,7 +11,6 @@ __pycache__/
 # Scratch space for local analysis and tooling.  Nothing here is part of the
 # released tree, and nothing outside these paths may depend on it.
 artifacts/
-.local/
 .temp/
 # Crash dumps, if any analysis copies one in.
 *.dmp
