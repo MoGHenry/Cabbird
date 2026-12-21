@@ -17,6 +17,7 @@
 
 #include "cabbird/sdk/plugin.h"
 #include "pet_catch.hpp"
+#include "prescan.hpp"
 #include "sweep_route.hpp"
 #include "cabbird/sdk/services/game_lifecycle.h"
 #include "cabbird/sdk/cpp.hpp"
@@ -143,7 +144,7 @@ bool ReadRecordLayout(const cabbird::sdk::Profile& profile, RecordLayout& layout
 
 constexpr auto kConfig = "settings";
 constexpr auto kDefaultKeywords = "\xe6\x98\x9f\xe5\xbd\xa9,\xe5\xbc\x82\xe8\x89\xb2,\xe9\x97\xaa\xe5\x85\x89,\xe5\xa5\x87\xe6\xb3\xa2"; // 星彩,异色,闪光,奇波
-constexpr auto kSchema = R"({"type":"object","required":["keywords"],"additionalProperties":false,"properties":{"keywords":{"type":"string","minLength":1,"maxLength":255},"page":{"type":"integer","minimum":0,"maximum":1000000},"collectibles":{"type":"integer","minimum":0,"maximum":1},"categories":{"type":"array","items":{"type":"integer","minimum":0,"maximum":5},"maxItems":16},"showTaken":{"type":"integer","minimum":0,"maximum":1},"nameFilter":{"type":"string","maxLength":128},"currentMapOnly":{"type":"integer","minimum":0,"maximum":1},"showOtherMaps":{"type":"integer","minimum":0,"maximum":1},"states":{"type":"array","items":{"type":"string","maxLength":64},"maxItems":8},"sources":{"type":"array","items":{"type":"string","maxLength":64},"maxItems":8},"maps":{"type":"array","items":{"type":"integer","minimum":0,"maximum":999},"maxItems":8},"progress":{"type":"array","items":{"type":"integer","minimum":0,"maximum":2},"maxItems":3},"preferUnowned":{"type":"integer","minimum":0,"maximum":1},"scanKey":{"type":"integer","minimum":0,"maximum":255}}})";
+constexpr auto kSchema = R"({"type":"object","required":["keywords"],"additionalProperties":false,"properties":{"keywords":{"type":"string","minLength":1,"maxLength":255},"page":{"type":"integer","minimum":0,"maximum":1000000},"collectibles":{"type":"integer","minimum":0,"maximum":1},"categories":{"type":"array","items":{"type":"integer","minimum":0,"maximum":5},"maxItems":16},"showTaken":{"type":"integer","minimum":0,"maximum":1},"nameFilter":{"type":"string","maxLength":128},"currentMapOnly":{"type":"integer","minimum":0,"maximum":1},"showOtherMaps":{"type":"integer","minimum":0,"maximum":1},"states":{"type":"array","items":{"type":"string","maxLength":64},"maxItems":8},"sources":{"type":"array","items":{"type":"string","maxLength":64},"maxItems":8},"maps":{"type":"array","items":{"type":"integer","minimum":0,"maximum":999},"maxItems":8},"progress":{"type":"array","items":{"type":"integer","minimum":0,"maximum":2},"maxItems":3},"preferUnowned":{"type":"integer","minimum":0,"maximum":1},"scanKey":{"type":"integer","minimum":0,"maximum":255},"prescan":{"type":"integer","minimum":0,"maximum":1}}})";
 
 // EMonsterSpecialType has six values. The filter offers one category each.
 constexpr std::int32_t kRarityCount = 6;
@@ -531,6 +532,9 @@ struct Settings {
     // The key that starts a scan without the window being open. Zero means
     // that no key is bound.
     std::uint32_t scanKey{};
+    // The whole-map sweep reads the map in place first, without moving the
+    // player, and walks only to the groups that prescan left unread.
+    int prescan{1};
     bool operator==(const Settings&) const = default;
 };
 
@@ -542,6 +546,7 @@ void to_json(Json& j, const Settings& s) {
         {"states", s.states}, {"sources", s.sources},
         {"maps", s.maps}, {"progress", s.progress},
         {"preferUnowned", s.preferUnowned}, {"scanKey", s.scanKey},
+        {"prescan", s.prescan},
 };
 }
 void from_json(const Json& j, Settings& s) {
@@ -559,6 +564,7 @@ void from_json(const Json& j, Settings& s) {
     s.showOtherMaps = j.value("showOtherMaps", 0);
     s.preferUnowned = j.value("preferUnowned", 1);
     s.scanKey = j.value("scanKey", 0u);
+    s.prescan = j.value("prescan", 1);
     s.categories.clear();
     if (const auto found = j.find("categories"); found != j.end() && found->is_array())
         for (const auto& id : *found)
@@ -576,6 +582,7 @@ bool Valid(const Settings& s) {
         (s.currentMapOnly == 0 || s.currentMapOnly == 1) &&
         (s.showOtherMaps == 0 || s.showOtherMaps == 1) &&
         (s.preferUnowned == 0 || s.preferUnowned == 1) &&
+        (s.prescan == 0 || s.prescan == 1) &&
         s.scanKey <= 255U;
 }
 
@@ -1667,7 +1674,9 @@ bool ReadGroupAppearance(const Runtime& runtime, const Method* method, std::int3
 // The automatic sweep: the plugin walks the map on its own, because the
 // server only sends an area's objects once and the map is too big to cover by
 // hand.
-enum class Sweep : std::uint8_t { Idle, Teleport, Wait, Scan };
+// Prescan: the map is read in place, without moving the player. PrescanScan:
+// the scan that reads what the prescan brought in, before the walk.
+enum class Sweep : std::uint8_t { Idle, Prescan, PrescanScan, Teleport, Wait, Scan };
 
 struct SweepPoint {
     // How often this place has been walked to.
@@ -2439,6 +2448,18 @@ struct Context {
     // sample the player: the teleport answers NOT_FOUND until it has.
     std::uint32_t manualTeleportWaits_{}, sweepTeleportWaits_{};
     std::uint64_t sweepStartTick_{};
+    // The in-place read of the whole map (see prescan.hpp). Game domain only;
+    // null when the profile or the host leaves it unavailable.
+    std::unique_ptr<rarityscan::prescan::Prescan> prescan_;
+    // The window asks for a prescan without the walk after it.
+    std::atomic_bool prescanOnlyRequested_{};
+    // This sweep is a prescan only: the player is never moved.
+    bool sweepPrescanOnly_{};
+    // Groups rolled before the prescan, to tell what it brought in.
+    std::uint32_t prescanRolledBefore_{};
+    // The prescan progress for the window.
+    std::atomic_bool prescanRunning_{};
+    std::atomic_size_t prescanDone_{}, prescanTotal_{};
     std::map<std::int32_t, std::string> enemyNames_;
     // The rarity of the kind of pet, by the pet's id. It says how rare the
     // kind is in the game, so a pet of a rare kind is worth walking to even
@@ -5040,19 +5061,17 @@ bool WalkTable(const Runtime& runtime, Context& , const char* tableName, const c
 // The fixed group positions to walk to, and the group each point wakes up.
 // The server reveals a group's current state when the player is nearby, so
 // the walk visits every recorded group position once.
-void BuildSweepPlaces(Context& c) {
-    c.sweepPoints_.clear();
-    if (c.groupMembers_.empty()) return;
+// The groups of this map that the walk still has to read: the groups of the
+// record (the night ones only on a night walk) the server has not rolled yet.
+std::vector<rarityscan::route::Site> SweepSites(Context& c) {
+    std::vector<rarityscan::route::Site> sites;
+    c.sweepSkipped_ = 0;
+    if (c.groupMembers_.empty()) return sites;
 
     // The places the walk goes to: one for every group of the record of the
     // map, at the place its members stand. The members of one group stand at
     // one place in the record, and a group is read when the player stands at
     // its place: the creatures of it are loaded around the player.
-    //
-    // A place stands for one group, not for a cluster of them. A cluster
-    // leaves the groups at its edge unread, for the game loads the creatures
-    // only within about thirty-five metres of the player, and the walk is
-    // after every pet of the map.
     struct Place {
         double position[3]{};
         std::int32_t group{};
@@ -5081,9 +5100,7 @@ void BuildSweepPlaces(Context& c) {
         places.push_back(place);
     }
     // A group the server has already rolled is known: no stop is spent on it.
-    std::vector<rarityscan::route::Site> sites;
     sites.reserve(places.size());
-    c.sweepSkipped_ = 0;
     for (const auto& place : places) {
         if (!place.group) continue;
         const auto rolled = c.wholeMapRolled_.find(place.group);
@@ -5095,6 +5112,12 @@ void BuildSweepPlaces(Context& c) {
         site.group = place.group;
         sites.push_back(site);
     }
+    return sites;
+}
+
+void BuildSweepPlaces(Context& c) {
+    c.sweepPoints_.clear();
+    const auto sites = SweepSites(c);
     if (sites.empty()) return;
     // One stop wakes every group within reach of it, and the stops are walked
     // in the order that keeps the jumps short, from where the player stands.
@@ -5110,6 +5133,100 @@ void BuildSweepPlaces(Context& c) {
         point.position[2] = stop.position[2];
         point.groups = std::move(stop.groups);
         c.sweepPoints_.push_back(std::move(point));
+    }
+}
+
+// The prescan areas: the same groups the walk would visit, covered by as few
+// areas of the prescan radius as possible, in the order that keeps the jumps
+// short from where the player stands.
+std::vector<rarityscan::prescan::Point> PrescanAreas(Context& c) {
+    std::vector<rarityscan::prescan::Point> areas;
+    const auto sites = SweepSites(c);
+    if (sites.empty() || !c.prescan_) return areas;
+    auto stops = rarityscan::route::Cover(sites, c.prescan_->Radius());
+    const double* start = c.sweepHasOrigin_ ? c.sweepOrigin_.data() : sites.front().position;
+    rarityscan::route::Order(stops, start, std::chrono::milliseconds(20));
+    areas.reserve(stops.size());
+    for (const auto& stop : stops) {
+        areas.push_back({static_cast<float>(stop.position[0]), static_cast<float>(stop.position[1]),
+            static_cast<float>(stop.position[2])});
+    }
+    return areas;
+}
+
+// How many object data entries the server has sent so far. The count grows
+// when the server answers a position report, so the prescan leaves an area
+// once it stops growing.
+std::size_t ServerAnswers(const Runtime& runtime, Context& c) {
+    const auto detail = c.detail_;
+    std::size_t total = 0;
+    Object *world{}, *map{}, *local{}, *server{}, *manager{};
+    if (WorldState(runtime, c, world, map, local, server, manager)) {
+        Object* cache{};
+        if (ReadField(runtime, map, "m_RemoteServerDataCache",
+                "System.Collections.Generic.Dictionary<System.Int32,System.Collections.Generic.Dictionary<System.Int32,"
+                "Azur.Gameplay.World.Service.Map.ObjectServerData>>", cache) && cache) {
+            ForEachIntDictionary(runtime, cache, [&](std::int32_t, Object* inner) -> bool {
+                std::int32_t count{};
+                if (inner && Value(runtime, Member(runtime, inner, "get_Count", {}, "System.Int32"), inner, nullptr, count) &&
+                    count > 0) total += static_cast<std::size_t>(count);
+                return true;
+            });
+        }
+    }
+    // The prescan is not the scan: it leaves the scan's own detail alone.
+    c.detail_ = detail;
+    return total;
+}
+
+CabbirdStatusV1 CABBIRD_CALL PrescanStartWork(void* user, const CabbirdIl2CppApiV2* api) noexcept {
+    auto& c = *static_cast<Context*>(user);
+    try {
+        if (!api) return Status(CABBIRD_STATUS_V1_UNAVAILABLE);
+        const Runtime runtime(*api);
+        auto areas = PrescanAreas(c);
+        return !areas.empty() && c.prescan_->Start(runtime, std::move(areas)) ? Ok() : Status(CABBIRD_STATUS_V1_FAILED);
+    } catch (...) { return Status(CABBIRD_STATUS_V1_FAILED); }
+}
+
+CabbirdStatusV1 CABBIRD_CALL PrescanTickWork(void* user, const CabbirdIl2CppApiV2* api) noexcept {
+    auto& c = *static_cast<Context*>(user);
+    try {
+        if (!api) return Status(CABBIRD_STATUS_V1_UNAVAILABLE);
+        const Runtime runtime(*api);
+        c.prescan_->Tick(runtime, ServerAnswers(runtime, c));
+        return Ok();
+    } catch (...) { return Status(CABBIRD_STATUS_V1_FAILED); }
+}
+
+CabbirdStatusV1 CABBIRD_CALL PrescanCancelWork(void* user, const CabbirdIl2CppApiV2* api) noexcept {
+    auto& c = *static_cast<Context*>(user);
+    if (!api) return Status(CABBIRD_STATUS_V1_UNAVAILABLE);
+    const Runtime runtime(*api);
+    c.prescan_->Cancel(runtime);
+    return Ok();
+}
+
+std::uint32_t RolledCount(const Context& c) {
+    std::uint32_t count = 0;
+    for (const auto& entry : c.wholeMapRolled_) if (entry.second) ++count;
+    return count;
+}
+
+// The walk proper: the places of the groups still unread, from where the
+// player stands.
+void BeginWalk(Context& c) {
+    BuildSweepPlaces(c);
+    c.sweepIndex_.store(0, std::memory_order_release);
+    c.sweepLastKnown_ = c.petKnown_;
+    c.sweepIdle_ = 0;
+    c.sweep_ = c.sweepPoints_.empty() ? Sweep::Idle : Sweep::Teleport;
+    if (c.core && c.core->log) {
+        const std::string detail = std::string("RarityScanFast: the sweep begins with ") +
+            std::to_string(c.sweepPoints_.size()) + " places to walk to, " +
+            std::to_string(c.sweepSkipped_) + " groups already rolled" +
+            (c.sweepNight_ ? ", and it is after the night pets" : "");
+        c.core->log(c.core->user, CABBIRD_CORE_LOG_LEVEL_V1_INFO, StringView(detail));
     }
 }
 
@@ -8881,6 +8998,13 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1*) noexcept {
             // The walk can be after the groups the map has not been read at
             // yet. It is shorter than the whole map, for the groups that
             // are read are known already.
+            // The map can be read in place, without moving the player.
+            if (c.ui->button_enabled(c.ui->user, StringView(c.words.Text("action.prescan", "Scan the whole map in place")), 0, 0, !sweeping)) {
+                c.prescanOnlyRequested_.store(true);
+                c.sweepStartRequested_.store(true);
+            }
+            c.ui->checkbox(c.ui->user, StringView(c.words.Text("settings.prescan",
+                "Scan in place before sweeping the whole map")), &c.uiSettings.prescan);
             if (c.ui->button_enabled(c.ui->user, StringView(c.words.Text("action.sweep_night", "Sweep the night pets of the whole map")), 0, 0, !sweeping)) {
                 c.sweepNightRequested_.store(true);
                 c.sweepStartRequested_.store(true);
@@ -8908,7 +9032,13 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1*) noexcept {
                     c.sweepStartRequested_ = true;
                 }
             }
-            if (sweeping) {
+            if (c.prescanRunning_.load()) {
+                const std::string done = std::to_string(c.prescanDone_.load()),
+                    count = std::to_string(c.prescanTotal_.load());
+                const std::string_view prescanArgs[]{done, count};
+                c.ui->text(c.ui->user, StringView(c.words.Format("state.prescan",
+                    "Scanning in place: {0}/{1} areas", prescanArgs)));
+            } else if (sweeping) {
                 const std::string done = std::to_string(c.sweepIndex_.load(std::memory_order_acquire)),
                     count = std::to_string(c.sweepTotal_.load());
                 const std::string_view sweepArgs[]{done, count};
@@ -9152,10 +9282,24 @@ CabbirdStatusV1 CABBIRD_CALL StopCaptureRuntime(void* raw, const CabbirdIl2CppAp
     } catch (...) { return Status(CABBIRD_STATUS_V1_FAILED); }
 }
 
+// The stop cleanup of the Game domain: the catch, and the prescan hook with
+// the real position report it owes.
+CabbirdStatusV1 CABBIRD_CALL StopRuntime(void* raw, const CabbirdIl2CppApiV2* api) noexcept {
+    auto& c = *static_cast<Context*>(raw);
+    auto status = StopCaptureRuntime(raw, api);
+    if (c.prescan_ && !c.prescan_->Stopped()) {
+        if (!api) return Status(CABBIRD_STATUS_V1_UNAVAILABLE);
+        const Runtime runtime(*api);
+        const auto prescan = c.prescan_->Cleanup(runtime);
+        if (!Succeeded(prescan)) status = prescan;
+    }
+    return status;
+}
+
 CabbirdStatusV1 CABBIRD_CALL CleanupCapture(void* raw) noexcept {
     auto& c = *static_cast<Context*>(raw);
-    return c.catchSession_.Owned()
-        ? c.il2cpp->with_runtime_v2(c.il2cpp->user, StopCaptureRuntime, &c)
+    return c.catchSession_.Owned() || (c.prescan_ && !c.prescan_->Stopped())
+        ? c.il2cpp->with_runtime_v2(c.il2cpp->user, StopRuntime, &c)
         : StopCaptureRuntime(&c, nullptr);
 }
 
@@ -9222,6 +9366,8 @@ CabbirdStatusV1 CABBIRD_CALL Load(const CabbirdHostApiV1* host, void** out) noex
         {
             const auto profile = cabbird::sdk::LoadProfile(Host(host), "compatibility.profile.json",
                 {"ap", "GameAssembly.dll", "il2cpp", "rarity-scan-monster-create-data-v1"});
+            c->prescan_ = std::make_unique<rarityscan::prescan::Prescan>(
+                Host(host), profile ? &profile.value() : nullptr, profile ? std::string() : profile.error());
             if (profile) {
                 try {
                     c->spawnResetHour_ = profile.value().Value("spawnResetHour", 23);
@@ -9345,6 +9491,9 @@ CabbirdStatusV1 CABBIRD_CALL Stop(void* raw, std::uint32_t) noexcept {
         auto& c = *static_cast<Context*>(raw);
         auto stopStatus = Ok();
         if (c.catchSession_.Owned()) stopStatus = Status(CABBIRD_STATUS_V1_FAILED);
+        // The host runs the Game cleanup first; a hook still held after it
+        // keeps the context quarantined rather than unloaded under the hook.
+        if (c.prescan_ && !c.prescan_->Stopped()) stopStatus = Status(CABBIRD_STATUS_V1_FAILED);
         if (c.catchCleanup.id) {
             const auto cleanup = c.lifecycle->unregister_stop_cleanup(c.lifecycle->user, c.catchCleanup);
             if (!Succeeded(cleanup) && cleanup.code != CABBIRD_STATUS_V1_NOT_FOUND)
@@ -9362,6 +9511,8 @@ CabbirdStatusV1 CABBIRD_CALL Stop(void* raw, std::uint32_t) noexcept {
         c.sweepStep_ = false;
         c.sweep_ = Sweep::Idle;
         c.sweepRunning_.store(false);
+        c.prescanRunning_.store(false);
+        c.prescanOnlyRequested_.store(false);
         c.sweepPoints_.clear();
         c.sweepIndex_.store(0, std::memory_order_release);
         c.sweepHasOrigin_ = false;
@@ -9834,6 +9985,7 @@ void CABBIRD_CALL Update(void* raw, double) noexcept {
         const bool captureBusy = c.catchSession_.Owned() || c.catchDeadline_.load() != 0;
         bool startSweep = c.sweepStartRequested_.exchange(false);
         bool nightSweep = c.sweepNightRequested_.exchange(false);
+        bool prescanOnly = c.prescanOnlyRequested_.exchange(false);
         CabbirdUnityPlayerSnapshotV1 origin;
         const bool originKnown = startSweep && !captureBusy && SamplePlayer(c, origin);
         if (startSweep && !captureBusy && !originKnown && c.sweepOriginWaits_ < kSweepOriginWaitTicks) {
@@ -9841,8 +9993,10 @@ void CABBIRD_CALL Update(void* raw, double) noexcept {
             ++c.sweepOriginWaits_;
             c.sweepStartRequested_.store(true);
             if (nightSweep) c.sweepNightRequested_.store(true);
+            if (prescanOnly) c.prescanOnlyRequested_.store(true);
             startSweep = false;
             nightSweep = false;
+            prescanOnly = false;
         }
         if (!captureBusy && startSweep) {
             c.sweepOriginWaits_ = 0;
@@ -9862,23 +10016,28 @@ void CABBIRD_CALL Update(void* raw, double) noexcept {
                 c.sweepOrigin_[2] = origin.position[2];
                 c.sweepHasOrigin_ = true;
             }
-            // The places to walk to are the groups of the record of the map:
-            // one step for every group, at the place its members stand.
-            BuildSweepPlaces(c);
-            c.sweepIndex_.store(0, std::memory_order_release);
-            c.sweepLastKnown_ = c.petKnown_;
-            c.sweepIdle_ = 0;
             // The marks of the last walk are of no use now: the server may
             // have rolled a group since then.
             c.sweepRolled_.clear();
-            c.sweep_ = c.sweepPoints_.empty() ? Sweep::Idle : Sweep::Teleport;
-            if (c.core && c.core->log) {
-                const std::string detail = std::string("RarityScanFast: the sweep begins with ") +
-                    std::to_string(c.sweepPoints_.size()) + " places to walk to, " +
-                    std::to_string(c.sweepSkipped_) + " groups already rolled" +
-                    (night ? ", and it is after the night pets" : "");
-                c.core->log(c.core->user, CABBIRD_CORE_LOG_LEVEL_V1_INFO, StringView(detail));
+            c.sweepPrescanOnly_ = prescanOnly;
+            c.sweepIndex_.store(0, std::memory_order_release);
+            // The map is read in place first, when the prescan can run; the
+            // walk then only goes to the groups it left unread.
+            bool prescanning = false;
+            if ((prescanOnly || settings.prescan) && c.prescan_ && c.prescan_->Available()) {
+                c.prescanRolledBefore_ = RolledCount(c);
+                prescanning = Succeeded(c.il2cpp->with_runtime_v2(c.il2cpp->user, PrescanStartWork, &c));
             }
+            if (prescanning) c.sweep_ = Sweep::Prescan;
+            else if (prescanOnly) {
+                c.sweep_ = Sweep::Idle;
+                if (c.core && c.core->log) {
+                    const std::string detail = "RarityScanFast: the prescan did not start: " +
+                        (c.prescan_ && !c.prescan_->Available() ? c.prescan_->Unavailable()
+                                                                 : std::string("no unread group or the map is not ready"));
+                    c.core->log(c.core->user, CABBIRD_CORE_LOG_LEVEL_V1_WARNING, StringView(detail));
+                }
+            } else BeginWalk(c);
         }
         // The player is put back where the sweep found it.
         const bool goBack = c.sweepGoBack_.exchange(false);
@@ -9899,6 +10058,8 @@ void CABBIRD_CALL Update(void* raw, double) noexcept {
             }
         }
         if (c.sweepStopRequested_.exchange(false)) {
+            if (c.prescan_ && c.prescan_->Running())
+                static_cast<void>(c.il2cpp->with_runtime_v2(c.il2cpp->user, PrescanCancelWork, &c));
             c.sweep_ = Sweep::Idle;
             c.sweepPoints_.clear();
             c.sweepVisits_.clear();
@@ -9908,6 +10069,42 @@ void CABBIRD_CALL Update(void* raw, double) noexcept {
         }
         if (!captureBusy && c.sweep_ != Sweep::Idle) {
             switch (c.sweep_) {
+                case Sweep::Prescan: {
+                    if (!Succeeded(c.il2cpp->with_runtime_v2(c.il2cpp->user, PrescanTickWork, &c)) &&
+                        c.prescan_->Running()) break;
+                    const auto progress = c.prescan_->Snapshot();
+                    c.prescanDone_.store(progress.done);
+                    c.prescanTotal_.store(progress.total);
+                    if (c.prescan_->Running()) break;
+                    using rarityscan::prescan::Phase;
+                    if (progress.phase == Phase::Complete) {
+                        // The scan reads the object data the prescan brought in.
+                        c.remoteWanted_ = true;
+                        c.internalScan_ = true;
+                        c.sweepStep_ = true;
+                        c.command.store(Command::Scan);
+                        c.sweep_ = Sweep::PrescanScan;
+                    } else if (progress.phase == Phase::Failed && !c.sweepPrescanOnly_) {
+                        // The walk still reads the map; it only takes longer.
+                        BeginWalk(c);
+                    } else {
+                        c.sweep_ = Sweep::Idle;
+                    }
+                    break;
+                }
+                case Sweep::PrescanScan: {
+                    if (c.phase_ == Phase::Binding || c.phase_ == Phase::Catalogue || c.phase_ == Phase::Scanning) break;
+                    if (c.core && c.core->log) {
+                        const auto after = RolledCount(c);
+                        const std::string detail = "RarityScanFast: the prescan read " +
+                            std::to_string(after > c.prescanRolledBefore_ ? after - c.prescanRolledBefore_ : 0) +
+                            " more rolled groups (" + std::to_string(after) + " in all)";
+                        c.core->log(c.core->user, CABBIRD_CORE_LOG_LEVEL_V1_INFO, StringView(detail));
+                    }
+                    if (c.phase_ != Phase::Ready || c.sweepPrescanOnly_) { c.sweep_ = Sweep::Idle; break; }
+                    BeginWalk(c);
+                    break;
+                }
                 case Sweep::Teleport: {
                     const auto index = c.sweepIndex_.load(std::memory_order_acquire);
                     if (index >= c.sweepPoints_.size()) { c.sweep_ = Sweep::Idle; break; }
@@ -10193,6 +10390,7 @@ void CABBIRD_CALL Update(void* raw, double) noexcept {
             }
         }
         c.sweepRunning_.store(c.sweep_ != Sweep::Idle);
+        c.prescanRunning_.store(c.sweep_ == Sweep::Prescan || c.sweep_ == Sweep::PrescanScan);
         c.sweepTotal_.store(c.sweepPoints_.size());
         // The game is asked about the codex now and then, so the count of the
         // catches follows the game while it runs. A second is enough: the
@@ -10213,6 +10411,6 @@ CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPlug
     if (!descriptor || descriptor->struct_size < sizeof(*descriptor)) return {CABBIRD_STATUS_V1_INVALID_ARGUMENT, 0, {}};
     *descriptor = {sizeof(*descriptor), CABBIRD_PLUGIN_API_V1_MAJOR, CABBIRD_PLUGIN_API_V1_MINOR,
         cabbird::sdk::StringView("local.rarity-scan-fast"), cabbird::sdk::StringView("Rarity Scan Fast"),
-        cabbird::sdk::StringView("CarolBicsi (local fork)"), cabbird::sdk::StringView("1.3.3"), Load, Start, Stop, Unload, Update, Draw};
+        cabbird::sdk::StringView("CarolBicsi (local fork)"), cabbird::sdk::StringView("1.4.0"), Load, Start, Stop, Unload, Update, Draw};
     return {CABBIRD_STATUS_V1_OK, 0, {nullptr, 0}};
 }

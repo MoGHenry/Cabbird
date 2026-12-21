@@ -4,7 +4,7 @@
   "name": "Rarity Scan Fast",
   "author": "CarolBicsi (local fork)",
   "license": "AGPL-3.0-only",
-  "version": "1.3.3",
+  "version": "1.4.0",
   "description": "Scans the whole map for wild pets and shows their rarity (ordinary, colour, flash, star colour), with a teleport and a catch action for each one.",
   "entry": "plugin.dll",
   "api": {
@@ -80,6 +80,16 @@
     {
       "id": "cabbird.game-lifecycle",
       "minVersion": 1
+    },
+    {
+      "id": "cabbird.unity.metadata",
+      "minVersion": 1,
+      "optional": true
+    },
+    {
+      "id": "cabbird.interop.hook",
+      "minVersion": 1,
+      "optional": true
     }
   ],
   "capabilities": [
@@ -88,11 +98,14 @@
     "input",
     "configuration",
     "memory-read",
+    "memory-write",
     "unity-il2cpp",
     "unity-player-snapshot",
     "unity-player-teleport",
     "storage",
     "scheduler",
-    "json"
+    "json",
+    "unity-metadata",
+    "interop-hook"
   ]
 }

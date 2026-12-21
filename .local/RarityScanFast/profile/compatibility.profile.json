@@ -12,7 +12,15 @@
     "position": 4,
     "specialTypeParam": 148,
     "specialColorParam": 152,
-    "colorfulId": 156
+    "colorfulId": 156,
+    "objectClass": 0,
+    "listCount": 24,
+    "listItems": 16,
+    "arrayLength": 24,
+    "optionalHas": 0,
+    "optionalValue": 4,
+    "optionalWideValue": 8,
+    "prescanRadiusMeters": 96
   },
   "symbols": []
 }

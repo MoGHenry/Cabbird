@@ -27,7 +27,7 @@ if(NOT EXISTS "${NLOHMANN_JSON_INCLUDE_DIR}/nlohmann/json.hpp")
 endif()
 
 cabbird_add_plugin(RarityScanFast
-    SOURCES plugin.cpp pet_catch.cpp
+    SOURCES plugin.cpp pet_catch.cpp prescan.cpp
     MANIFEST manifest.json
     PACKAGE_NAME RarityScanFast
     NO_RELEASE)
